@@ -1,36 +1,30 @@
 #ifndef MYSHELL_H
 #define MYSHELL_H
 
-#include <stddef.h>
+#include <sys/types.h>
 
-/* One command in a pipeline */
 typedef struct {
-    char **argv;    /* NULL-terminated argv */
-    char *infile;   /* input redirection filename or NULL */
-    char *outfile;  /* output redirection filename or NULL */
+    char **argv;
 } command_t;
 
-/* A pipeline is an array of commands joined by '|' */
 typedef struct {
-    command_t *commands; /* dynamic array */
-    int count;           /* number of commands */
+    command_t *commands;
+    int cmd_count;
 } pipeline_t;
 
-/* Parsing & helpers (shell.c) */
-char *trim_whitespace(char *s);
-char **tokenize(const char *line);      /* returns NULL-terminated token array; free with free_tokens */
+/* Core parsing and execution */
+char **tokenize(const char *line);
 void free_tokens(char **tokens);
 pipeline_t *parse_pipeline(char **tokens);
 void free_pipeline(pipeline_t *pl);
+int execute_pipeline(pipeline_t *pl, int background, const char *cmdline);
 
-/* Execution & jobs (execute.c) */
-/* background: 0 = foreground, 1 = background
-   cmdline is used for job list display (copied by caller if needed)
-*/
-void execute_pipeline(pipeline_t *pl, int background, const char *cmdline);
+/* Utility */
+char *trim_whitespace(char *str);
 
-/* Job control helpers (execute.c) */
-void jobs_print(void);       /* builtin: print active background jobs */
-void jobs_reap(void);        /* reap finished background jobs (WNOHANG) */
+/* Jobs management */
+void jobs_add(pid_t pid, const char *cmd);
+void jobs_reap(void);
+void jobs_print(void);
 
-#endif /* MYSHELL_H */
+#endif
