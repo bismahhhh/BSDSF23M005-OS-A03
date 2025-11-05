@@ -1,31 +1,28 @@
-#ifndef MYSHELL03_H
-#define MYSHELL03_H
+#ifndef MYSHELL_H
+#define MYSHELL_H
 
-#define _GNU_SOURCE
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <ctype.h>
-#include <dirent.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <limits.h>
-#include <readline/readline.h>
-#include <readline/history.h>
+/* Basic command structure */
+typedef struct {
+    char **argv;    /* NULL-terminated argv */
+    char *infile;   /* filename for input redirection, or NULL */
+    char *outfile;  /* filename for output redirection, or NULL */
+} command_t;
 
+/* Pipeline of commands separated by '|' */
+typedef struct {
+    command_t *commands; /* dynamically allocated array */
+    int count;           /* number of commands */
+} pipeline_t;
 
+/* --- Shell parsing & helpers --- */
+char *trim_whitespace(char *s);
+char **tokenize(const char *line);      /* returns NULL-terminated token array; caller frees with free_tokens */
+void free_tokens(char **tokens);
 
-/* public function prototypes */
-char *trim_whitespace(char *str);
-char **parse_command(const char *line, int *argc);
-int execute_command(char **argv);
-void free_args(char **args);
-int build_command_list(void);
-void free_command_list(void);
-char **myshell_completion(const char *text, int start, int __attribute__((unused)) end);
+pipeline_t *parse_pipeline(char **tokens); /* build pipeline from tokens; caller must free */
+void free_pipeline(pipeline_t *pl);
 
-/* completion hooks used by readline */
-char **myshell_completion(const char *text, int start, int end);
-char *command_generator(const char *text, int state);
+/* --- Execution --- */
+void execute_pipeline(pipeline_t *pl);
 
-#endif /* MYSHELL03_H */
+#endif /* MYSHELL_H */
