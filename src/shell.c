@@ -1,193 +1,202 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
-#include <dirent.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#include <limits.h>
 #include "myshell.h"
 
-/* A dynamically built list of available commands (from PATH).
-   We'll build this list on startup and reuse it for completion.
-*/
-static char **command_list = NULL;
-static size_t command_count = 0;
-
-/* Trim leading and trailing whitespace in-place. Returns same pointer.
-*/
-char *trim_whitespace(char *str) {
-    char *end;
-    if (!str) return NULL;
-
-    /* leading */
-    while (isspace((unsigned char)*str)) str++;
-
-    if (*str == 0)  /* all spaces */
-        return str;
-
-    /* trailing */
-    end = str + strlen(str) - 1;
-    while (end > str && isspace((unsigned char)*end)) end--;
+/* Trim leading/trailing whitespace in-place and return pointer within string */
+char *trim_whitespace(char *s) {
+    if (!s) return NULL;
+    char *start = s;
+    while (*start && isspace((unsigned char)*start)) start++;
+    if (*start == '\0') return start;
+    char *end = start + strlen(start) - 1;
+    while (end > start && isspace((unsigned char)*end)) end--;
     end[1] = '\0';
-
-    return str;
+    /* If start != s, move the trimmed string to the front to make caller's life easier */
+    if (start != s) memmove(s, start, strlen(start) + 1);
+    return s;
 }
 
-/* Parse command line into argv-style array. Caller must free with free_args. */
-char **parse_command(const char *line, int *argc_out) {
+/* Tokenizer - returns a NULL-terminated array of strings.
+   Special tokens recognized as single tokens: '<', '>', '|'
+   Caller must free with free_tokens().
+*/
+char **tokenize(const char *line) {
     if (!line) return NULL;
-    char *copy = strdup(line);
-    if (!copy) return NULL;
+    size_t cap = 16, n = 0;
+    char **tokens = malloc(cap * sizeof(char*));
+    if (!tokens) return NULL;
 
-    size_t capacity = 8;
-    char **argv = malloc(capacity * sizeof(char*));
-    if (!argv) { free(copy); return NULL; }
+    const char *p = line;
+    while (*p) {
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p) break;
 
-    int argc = 0;
-    char *tok = NULL;
-    char *saveptr = NULL;
-    tok = strtok_r(copy, " \t", &saveptr);
-    while (tok) {
-        if (argc + 1 >= (int)capacity) {
-            capacity *= 2;
-            char **tmp = realloc(argv, capacity * sizeof(char*));
-            if (!tmp) {
-                free_args(argv);
-                free(copy);
-                return NULL;
-            }
-            argv = tmp;
+        if (*p == '<' || *p == '>' || *p == '|') {
+            char tmp[2] = {*p, '\0'};
+            if (n + 1 >= cap) { cap *= 2; char **t = realloc(tokens, cap * sizeof(char*)); if (!t) goto tok_err; tokens = t; }
+            tokens[n++] = strdup(tmp);
+            p++;
+            continue;
         }
-        argv[argc++] = strdup(tok);
-        tok = strtok_r(NULL, " \t", &saveptr);
-    }
-    argv[argc] = NULL;
-    if (argc_out) *argc_out = argc;
-    free(copy);
-    return argv;
-}
 
-/* Free argv array created by parse_command */
-void free_args(char **args) {
-    if (!args) return;
-    for (size_t i = 0; args[i] != NULL; ++i) {
-        free(args[i]);
-    }
-    free(args);
-}
-
-/* Helper: check if a file is executable regular file */
-static int is_executable(const char *path) {
-    struct stat st;
-    if (stat(path, &st) != 0) return 0;
-    if (!S_ISREG(st.st_mode)) return 0;
-    if (access(path, X_OK) != 0) return 0;
-    return 1;
-}
-
-/* Build command_list by scanning each directory in PATH, adding unique executable names. */
-int build_command_list(void) {
-    char *path_env = getenv("PATH");
-    if (!path_env) return -1;
-
-    char *pathdup = strdup(path_env);
-    if (!pathdup) return -1;
-
-    /* temp hash via simple linear scan to avoid duplicates */
-    char **tmp = NULL;
-    size_t tmpcap = 0, tmpcount = 0;
-
-    char *dir = NULL;
-    char *saveptr = NULL;
-    dir = strtok_r(pathdup, ":", &saveptr);
-    while (dir) {
-        DIR *d = opendir(dir);
-        if (d) {
-            struct dirent *entry;
-            while ((entry = readdir(d)) != NULL) {
-                if (entry->d_name[0] == '.') continue;
-                /* build full path and check executable */
-                char full[PATH_MAX];
-                int n = snprintf(full, sizeof(full), "%s/%s", dir, entry->d_name);
-                if (n < 0 || n >= (int)sizeof(full)) continue;
-                if (!is_executable(full)) continue;
-
-                /* unique check */
-                int found = 0;
-                for (size_t i = 0; i < tmpcount; ++i) {
-                    if (strcmp(tmp[i], entry->d_name) == 0) { found = 1; break; }
-                }
-                if (found) continue;
-
-                /* append */
-                if (tmpcount + 1 >= tmpcap) {
-                    tmpcap = tmpcap ? tmpcap * 2 : 128;
-                    char **t2 = realloc(tmp, tmpcap * sizeof(char*));
-                    if (!t2) { closedir(d); free(pathdup); /* cleanup */ goto err; }
-                    tmp = t2;
-                }
-                tmp[tmpcount++] = strdup(entry->d_name);
-            }
-            closedir(d);
-        }
-        dir = strtok_r(NULL, ":", &saveptr);
+        const char *start = p;
+        while (*p && !isspace((unsigned char)*p) && *p != '<' && *p != '>' && *p != '|') p++;
+        size_t len = (size_t)(p - start);
+        char *tok = malloc(len + 1);
+        if (!tok) goto tok_err;
+        memcpy(tok, start, len);
+        tok[len] = '\0';
+        if (n + 1 >= cap) { cap *= 2; char **t = realloc(tokens, cap * sizeof(char*)); if (!t) { free(tok); goto tok_err; } tokens = t; }
+        tokens[n++] = tok;
     }
 
-    free(pathdup);
+    tokens[n] = NULL;
+    return tokens;
 
-    /* finalize into global command_list */
-    command_list = tmp;
-    command_count = tmpcount;
-    return 0;
-
-err:
-    if (tmp) {
-        for (size_t i = 0; i < tmpcount; ++i) free(tmp[i]);
-        free(tmp);
-    }
-    return -1;
-}
-
-/* Free command list */
-void free_command_list(void) {
-    if (!command_list) return;
-    for (size_t i = 0; i < command_count; ++i) {
-        free(command_list[i]);
-    }
-    free(command_list);
-    command_list = NULL;
-    command_count = 0;
-}
-
-/* Generator used by readline to complete commands */
-char *command_generator(const char *text, int state) {
-    static size_t idx;
-    static size_t len;
-    if (state == 0) {
-        idx = 0;
-        len = strlen(text);
-    }
-
-    while (idx < command_count) {
-        char *cand = command_list[idx++];
-        if (strncmp(cand, text, len) == 0) {
-            return strdup(cand);
-        }
-    }
+tok_err:
+    for (size_t i = 0; i < n; ++i) free(tokens[i]);
+    free(tokens);
     return NULL;
 }
 
-/* The completion callback set to rl_attempted_completion_function */
-char **myshell_completion(const char *text, int start, int end) {
-    (void)end;  // silence unused parameter warning
+void free_tokens(char **tokens) {
+    if (!tokens) return;
+    for (size_t i = 0; tokens[i] != NULL; ++i) free(tokens[i]);
+    free(tokens);
+}
 
-    if (start == 0) {
-        return rl_completion_matches(text, command_generator);
-    } else {
-        return rl_completion_matches(text, rl_filename_completion_function);
+/* Parse tokens into pipeline_t.
+   Simple grammar:
+     command := WORD*
+     pipeline := command ('|' command)*
+     redirections: inside a command, '<' filename and '>' filename set infile/outfile
+*/
+pipeline_t *parse_pipeline(char **tokens) {
+    if (!tokens) return NULL;
+
+    pipeline_t *pl = calloc(1, sizeof(pipeline_t));
+    if (!pl) return NULL;
+
+    int cmd_cap = 4;
+    pl->commands = malloc(cmd_cap * sizeof(command_t));
+    pl->count = 0;
+
+    /* current command building */
+    char **argv = NULL;
+    int argc = 0;
+    int argv_cap = 8;
+    argv = malloc(argv_cap * sizeof(char*));
+    if (!argv) goto parse_err;
+    char *infile = NULL;
+    char *outfile = NULL;
+
+    for (size_t i = 0; tokens[i] != NULL; ++i) {
+        char *tk = tokens[i];
+
+        if (strcmp(tk, "|") == 0) {
+            if (argc == 0) goto parse_err; /* empty command */
+            argv[argc] = NULL;
+            /* append command */
+            if (pl->count + 1 > cmd_cap) {
+                cmd_cap *= 2;
+                command_t *tmp = realloc(pl->commands, cmd_cap * sizeof(command_t));
+                if (!tmp) goto parse_err;
+                pl->commands = tmp;
+            }
+            /* shrink argv */
+            argv = realloc(argv, (argc + 1) * sizeof(char*));
+            pl->commands[pl->count].argv = argv;
+            pl->commands[pl->count].infile = infile;
+            pl->commands[pl->count].outfile = outfile;
+            pl->count++;
+
+            /* new command */
+            argv_cap = 8;
+            argv = malloc(argv_cap * sizeof(char*));
+            if (!argv) goto parse_err;
+            argc = 0;
+            infile = NULL;
+            outfile = NULL;
+            continue;
+        } else if (strcmp(tk, "<") == 0) {
+            /* input redirection */
+            if (tokens[i+1] == NULL) goto parse_err;
+            free(infile);
+            infile = strdup(tokens[++i]);
+            continue;
+        } else if (strcmp(tk, ">") == 0) {
+            if (tokens[i+1] == NULL) goto parse_err;
+            free(outfile);
+            outfile = strdup(tokens[++i]);
+            continue;
+        } else {
+            /* argument */
+            if (argc + 1 >= argv_cap) {
+                argv_cap *= 2;
+                char **tmp = realloc(argv, argv_cap * sizeof(char*));
+                if (!tmp) goto parse_err;
+                argv = tmp;
+            }
+            argv[argc++] = strdup(tk);
+            continue;
+        }
     }
 
+    /* finish last command */
+    if (argc == 0) {
+        /* nothing to run; free and return NULL if no commands built */
+        free(argv);
+        if (pl->count == 0) {
+            free(pl->commands);
+            free(pl);
+            return NULL;
+        }
+    } else {
+        argv[argc] = NULL;
+        argv = realloc(argv, (argc + 1) * sizeof(char*));
+        pl->commands[pl->count].argv = argv;
+        pl->commands[pl->count].infile = infile;
+        pl->commands[pl->count].outfile = outfile;
+        pl->count++;
+    }
 
+    return pl;
+
+parse_err:
+    fprintf(stderr, "Syntax error in command\n");
+    /* cleanup partial allocations */
+    if (argv) {
+        for (int j = 0; j < argc; ++j) free(argv[j]);
+        free(argv);
+    }
+    for (int c = 0; c < pl->count; ++c) {
+        command_t *cc = &pl->commands[c];
+        if (cc->argv) {
+            for (int a = 0; cc->argv[a] != NULL; ++a) free(cc->argv[a]);
+            free(cc->argv);
+        }
+        if (cc->infile) free(cc->infile);
+        if (cc->outfile) free(cc->outfile);
+    }
+    free(pl->commands);
+    free(pl);
+    return NULL;
+}
+
+void free_pipeline(pipeline_t *pl) {
+    if (!pl) return;
+    for (int i = 0; i < pl->count; ++i) {
+        command_t *c = &pl->commands[i];
+        if (c->argv) {
+            for (int j = 0; c->argv[j] != NULL; ++j) free(c->argv[j]);
+            free(c->argv);
+        }
+        if (c->infile) free(c->infile);
+        if (c->outfile) free(c->outfile);
+    }
+    free(pl->commands);
+    free(pl);
 }
