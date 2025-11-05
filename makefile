@@ -1,5 +1,5 @@
 # Makefile for ROLL_NO-OS-A03
-# Replace ROLL_NO if you want to embed it anywhere
+# Compiles only: main01.c, shell01.c, execute01.c
 
 CC := gcc
 CFLAGS := -Wall -Wextra -Werror -std=gnu11 -g -Iinclude
@@ -9,8 +9,10 @@ SRCDIR := src
 BINDIR := bin
 OBJDIR := obj
 
-SOURCES := $(wildcard $(SRCDIR)/*.c)
+# Explicitly mention only these 3 source files
+SOURCES := $(SRCDIR)/main01.c $(SRCDIR)/shell01.c $(SRCDIR)/execute01.c
 OBJECTS := $(patsubst $(SRCDIR)/%.c,$(OBJDIR)/%.o,$(SOURCES))
+
 TARGET := $(BINDIR)/myshell
 
 .PHONY: all clean run dist dirs
@@ -21,28 +23,27 @@ dirs:
 	@mkdir -p $(BINDIR)
 	@mkdir -p $(OBJDIR)
 
-# Link
+# Link step
 $(TARGET): $(OBJECTS)
 	$(CC) $(LDFLAGS) -o $@ $^
 
-# Compile
+# Compilation of each file
 $(OBJDIR)/%.o: $(SRCDIR)/%.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-# Convenience: run the shell
+# Run the shell
 run: all
 	@echo "Launching $(TARGET)"
 	@$(TARGET)
 
-# Create a tar.gz distribution of the binary
+# Create a tar.gz binary release file
 dist: all
-	tar czvf myshell-$(shell date +%Y%m%d)-v1.0-base.tar.gz -C $(BINDIR) myshell
+	tar czvf myshell-$(shell date +%Y%m%d).tar.gz -C $(BINDIR) myshell
 	@echo "Created archive: myshell-*.tar.gz"
 
 clean:
 	rm -rf $(OBJDIR) $(BINDIR) myshell-*.tar.gz
 
-# show help
 help:
 	@echo "Usage:"
 	@echo "  make        Build the shell (creates $(TARGET))"
