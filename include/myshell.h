@@ -1,28 +1,36 @@
 #ifndef MYSHELL_H
 #define MYSHELL_H
 
-/* Basic command structure */
+#include <stddef.h>
+
+/* One command in a pipeline */
 typedef struct {
     char **argv;    /* NULL-terminated argv */
-    char *infile;   /* filename for input redirection, or NULL */
-    char *outfile;  /* filename for output redirection, or NULL */
+    char *infile;   /* input redirection filename or NULL */
+    char *outfile;  /* output redirection filename or NULL */
 } command_t;
 
-/* Pipeline of commands separated by '|' */
+/* A pipeline is an array of commands joined by '|' */
 typedef struct {
-    command_t *commands; /* dynamically allocated array */
+    command_t *commands; /* dynamic array */
     int count;           /* number of commands */
 } pipeline_t;
 
-/* --- Shell parsing & helpers --- */
+/* Parsing & helpers (shell.c) */
 char *trim_whitespace(char *s);
-char **tokenize(const char *line);      /* returns NULL-terminated token array; caller frees with free_tokens */
+char **tokenize(const char *line);      /* returns NULL-terminated token array; free with free_tokens */
 void free_tokens(char **tokens);
-
-pipeline_t *parse_pipeline(char **tokens); /* build pipeline from tokens; caller must free */
+pipeline_t *parse_pipeline(char **tokens);
 void free_pipeline(pipeline_t *pl);
 
-/* --- Execution --- */
-void execute_pipeline(pipeline_t *pl);
+/* Execution & jobs (execute.c) */
+/* background: 0 = foreground, 1 = background
+   cmdline is used for job list display (copied by caller if needed)
+*/
+void execute_pipeline(pipeline_t *pl, int background, const char *cmdline);
+
+/* Job control helpers (execute.c) */
+void jobs_print(void);       /* builtin: print active background jobs */
+void jobs_reap(void);        /* reap finished background jobs (WNOHANG) */
 
 #endif /* MYSHELL_H */

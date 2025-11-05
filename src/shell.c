@@ -5,84 +5,74 @@
 #include <ctype.h>
 #include "myshell.h"
 
-/* Trim leading/trailing whitespace in-place; return pointer to trimmed string */
+/* Trim leading/trailing whitespace in-place and return pointer within string */
 char *trim_whitespace(char *s) {
     if (!s) return NULL;
-    while (isspace((unsigned char)*s)) s++;
-    if (*s == '\0') return s;
-    char *end = s + strlen(s) - 1;
-    while (end > s && isspace((unsigned char)*end)) end--;
+    char *start = s;
+    while (*start && isspace((unsigned char)*start)) start++;
+    if (*start == '\0') return start;
+    char *end = start + strlen(start) - 1;
+    while (end > start && isspace((unsigned char)*end)) end--;
     end[1] = '\0';
+    /* If start != s, move the trimmed string to the front to make caller's life easier */
+    if (start != s) memmove(s, start, strlen(start) + 1);
     return s;
 }
 
-/* Tokenizer: returns NULL-terminated array of tokens.
-   Special single-char tokens: '<', '>', '|'
+/* Tokenizer - returns a NULL-terminated array of strings.
+   Special tokens recognized as single tokens: '<', '>', '|'
    Caller must free with free_tokens().
 */
 char **tokenize(const char *line) {
     if (!line) return NULL;
-    size_t cap = 16, count = 0;
+    size_t cap = 16, n = 0;
     char **tokens = malloc(cap * sizeof(char*));
     if (!tokens) return NULL;
 
     const char *p = line;
     while (*p) {
-        while (isspace((unsigned char)*p)) p++;
-        if (*p == '\0') break;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p) break;
 
         if (*p == '<' || *p == '>' || *p == '|') {
-            /* single-char token */
             char tmp[2] = {*p, '\0'};
-            if (count + 1 >= cap) {
-                cap *= 2;
-                char **tmpa = realloc(tokens, cap * sizeof(char*));
-                if (!tmpa) goto err;
-                tokens = tmpa;
-            }
-            tokens[count++] = strdup(tmp);
+            if (n + 1 >= cap) { cap *= 2; char **t = realloc(tokens, cap * sizeof(char*)); if (!t) goto tok_err; tokens = t; }
+            tokens[n++] = strdup(tmp);
             p++;
             continue;
         }
 
-        /* normal token */
         const char *start = p;
         while (*p && !isspace((unsigned char)*p) && *p != '<' && *p != '>' && *p != '|') p++;
         size_t len = (size_t)(p - start);
         char *tok = malloc(len + 1);
-        if (!tok) goto err;
+        if (!tok) goto tok_err;
         memcpy(tok, start, len);
         tok[len] = '\0';
-        if (count + 1 >= cap) {
-            cap *= 2;
-            char **tmpa = realloc(tokens, cap * sizeof(char*));
-            if (!tmpa) { free(tok); goto err; }
-            tokens = tmpa;
-        }
-        tokens[count++] = tok;
+        if (n + 1 >= cap) { cap *= 2; char **t = realloc(tokens, cap * sizeof(char*)); if (!t) { free(tok); goto tok_err; } tokens = t; }
+        tokens[n++] = tok;
     }
 
-    tokens[count] = NULL;
+    tokens[n] = NULL;
     return tokens;
 
-err:
-    for (size_t i = 0; i < count; ++i) free(tokens[i]);
+tok_err:
+    for (size_t i = 0; i < n; ++i) free(tokens[i]);
     free(tokens);
     return NULL;
 }
 
 void free_tokens(char **tokens) {
     if (!tokens) return;
-    for (int i = 0; tokens[i] != NULL; ++i) free(tokens[i]);
+    for (size_t i = 0; tokens[i] != NULL; ++i) free(tokens[i]);
     free(tokens);
 }
 
-/* Parse tokens into a pipeline_t.
-   Very simple parser:
-   - Commands separated by '|'
-   - '<' followed by filename sets infile for current command
-   - '>' followed by filename sets outfile for current command
-   No quoting/escaping supported.
+/* Parse tokens into pipeline_t.
+   Simple grammar:
+     command := WORD*
+     pipeline := command ('|' command)*
+     redirections: inside a command, '<' filename and '>' filename set infile/outfile
 */
 pipeline_t *parse_pipeline(char **tokens) {
     if (!tokens) return NULL;
@@ -90,104 +80,98 @@ pipeline_t *parse_pipeline(char **tokens) {
     pipeline_t *pl = calloc(1, sizeof(pipeline_t));
     if (!pl) return NULL;
 
-    int i = 0;
-    /* dynamic array for commands */
     int cmd_cap = 4;
     pl->commands = malloc(cmd_cap * sizeof(command_t));
     pl->count = 0;
-    /* init first command */
-    command_t cur;
-    cur.argv = NULL;
-    cur.infile = NULL;
-    cur.outfile = NULL;
+
+    /* current command building */
+    char **argv = NULL;
     int argc = 0;
     int argv_cap = 8;
+    argv = malloc(argv_cap * sizeof(char*));
+    if (!argv) goto parse_err;
+    char *infile = NULL;
+    char *outfile = NULL;
 
-    cur.argv = malloc(argv_cap * sizeof(char*));
-    if (!cur.argv) { free(pl->commands); free(pl); return NULL; }
-
-    while (tokens[i]) {
+    for (size_t i = 0; tokens[i] != NULL; ++i) {
         char *tk = tokens[i];
 
         if (strcmp(tk, "|") == 0) {
-            /* finish current command */
-            if (argc == 0) { /* syntax error: empty command */ goto parse_error; }
-            cur.argv[argc] = NULL;
-
-            /* append cur to pl->commands */
+            if (argc == 0) goto parse_err; /* empty command */
+            argv[argc] = NULL;
+            /* append command */
             if (pl->count + 1 > cmd_cap) {
                 cmd_cap *= 2;
                 command_t *tmp = realloc(pl->commands, cmd_cap * sizeof(command_t));
-                if (!tmp) goto parse_error;
+                if (!tmp) goto parse_err;
                 pl->commands = tmp;
             }
-            /* shrink argv to exact size */
-            cur.argv = realloc(cur.argv, (argc + 1) * sizeof(char*));
-            pl->commands[pl->count++] = cur;
+            /* shrink argv */
+            argv = realloc(argv, (argc + 1) * sizeof(char*));
+            pl->commands[pl->count].argv = argv;
+            pl->commands[pl->count].infile = infile;
+            pl->commands[pl->count].outfile = outfile;
+            pl->count++;
 
-            /* start new command */
-            cur.argv = malloc(argv_cap * sizeof(char*));
-            if (!cur.argv) goto parse_error;
+            /* new command */
+            argv_cap = 8;
+            argv = malloc(argv_cap * sizeof(char*));
+            if (!argv) goto parse_err;
             argc = 0;
-            cur.infile = NULL;
-            cur.outfile = NULL;
-            i++;
+            infile = NULL;
+            outfile = NULL;
             continue;
         } else if (strcmp(tk, "<") == 0) {
-            i++;
-            if (!tokens[i]) goto parse_error;
-            free(cur.infile);
-            cur.infile = strdup(tokens[i]);
-            i++;
+            /* input redirection */
+            if (tokens[i+1] == NULL) goto parse_err;
+            free(infile);
+            infile = strdup(tokens[++i]);
             continue;
         } else if (strcmp(tk, ">") == 0) {
-            i++;
-            if (!tokens[i]) goto parse_error;
-            free(cur.outfile);
-            cur.outfile = strdup(tokens[i]);
-            i++;
+            if (tokens[i+1] == NULL) goto parse_err;
+            free(outfile);
+            outfile = strdup(tokens[++i]);
             continue;
         } else {
-            /* regular arg */
+            /* argument */
             if (argc + 1 >= argv_cap) {
                 argv_cap *= 2;
-                char **tmp = realloc(cur.argv, argv_cap * sizeof(char*));
-                if (!tmp) goto parse_error;
-                cur.argv = tmp;
+                char **tmp = realloc(argv, argv_cap * sizeof(char*));
+                if (!tmp) goto parse_err;
+                argv = tmp;
             }
-            cur.argv[argc++] = strdup(tk);
-            i++;
+            argv[argc++] = strdup(tk);
             continue;
         }
     }
 
     /* finish last command */
     if (argc == 0) {
-        /* nothing to run */
-        free(cur.argv);
-        if (pl->count == 0) { free(pl->commands); free(pl); return NULL; }
-    } else {
-        cur.argv[argc] = NULL;
-        if (pl->count + 1 > cmd_cap) {
-            cmd_cap *= 2;
-            command_t *tmp = realloc(pl->commands, cmd_cap * sizeof(command_t));
-            if (!tmp) goto parse_error;
-            pl->commands = tmp;
+        /* nothing to run; free and return NULL if no commands built */
+        free(argv);
+        if (pl->count == 0) {
+            free(pl->commands);
+            free(pl);
+            return NULL;
         }
-        cur.argv = realloc(cur.argv, (argc + 1) * sizeof(char*));
-        pl->commands[pl->count++] = cur;
+    } else {
+        argv[argc] = NULL;
+        argv = realloc(argv, (argc + 1) * sizeof(char*));
+        pl->commands[pl->count].argv = argv;
+        pl->commands[pl->count].infile = infile;
+        pl->commands[pl->count].outfile = outfile;
+        pl->count++;
     }
 
     return pl;
 
-parse_error:
+parse_err:
     fprintf(stderr, "Syntax error in command\n");
-    /* cleanup */
-    if (cur.argv) {
-        for (int k = 0; k < argc; ++k) free(cur.argv[k]);
-        free(cur.argv);
+    /* cleanup partial allocations */
+    if (argv) {
+        for (int j = 0; j < argc; ++j) free(argv[j]);
+        free(argv);
     }
-    /* free any commands already in pl */
     for (int c = 0; c < pl->count; ++c) {
         command_t *cc = &pl->commands[c];
         if (cc->argv) {
