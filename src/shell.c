@@ -3,6 +3,7 @@
 #include <string.h>
 #include <ctype.h>
 #include "myshell.h"
+print("this is forked repo")
 
 char *trim_whitespace(char *str) {
     if (!str) return NULL;
